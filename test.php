@@ -43,6 +43,7 @@ $ok( 'held, right end day, price from the course, name cleaned', 'held' === $b->
 foreach ( array( 28, 29, 30, 31, 32 ) as $x ) { $ok( "overlap refused at day $x, other location too", 409 === $post( array( 'date' => $D( $x ), 'location' => 2 ) )->get_status() ); $_SERVER['REMOTE_ADDR'] = "203.0.113.$x"; }
 $orders = function ( $id ) { return wc_get_orders( array( 'limit' => -1, 'meta_key' => '_asbk_booking', 'meta_value' => $id ) ); };
 $o = $orders( $b->id )[0];
+$ok( 'order has a country, which Square needs', '' !== $o->get_billing_country() && WC()->countries->get_base_country() === $o->get_billing_country() );
 $ok( 'deposit order is 25%', 250.0 === (float) $o->get_total() && 'pending' === $o->get_status() );
 $o->set_payment_method( 'square_credit_card' ); $o->set_payment_method_title( 'Card' ); $o->payment_complete( 'T1' ); asbk_order_paid( $o->get_id() ); $o->update_status( 'completed' );
 $b = asbk_get( $b->id );

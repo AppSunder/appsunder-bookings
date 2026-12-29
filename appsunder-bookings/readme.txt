@@ -5,7 +5,7 @@ Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 7.4
 Requires Plugins: woocommerce
-Stable tag: 1.0.0
+Stable tag: 1.0.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -49,6 +49,9 @@ No. Refund the WooCommerce order, and the refund shows on the booking.
 Your calendar app decides how often it checks the link. It can take several hours.
 
 == Changelog ==
+
+= 1.0.1 =
+* The payment page no longer asks for a billing address when paying with Square.
 
 = 1.0.0 =
 * First release.
