@@ -15,6 +15,8 @@ function asbk_order( $booking, $amount, $label ) {
 	$order->set_billing_last_name( $booking->last_name );
 	$order->set_billing_email( $booking->email );
 	$order->set_billing_phone( $booking->phone );
+	// Square and others ask for a whole address on the payment page when the country is missing.
+	$order->set_billing_country( WC()->countries->get_base_country() );
 	$fee = new WC_Order_Item_Fee();
 	$fee->set_name( sprintf( '%s: %s (%s), %s, %s', $label, $booking->course, asbk_people_label( (int) $booking->people ), $booking->location, asbk_range_label( $booking->start_date, $booking->end_date ) ) );
 	$fee->set_tax_status( 'none' );
