@@ -157,7 +157,7 @@ function asbk_holiday_on( $day ) {
 	return null;
 }
 
-/** The database could not say which dates are taken. asbk_locked() turns this into an ordinary error. */
+/** The database could not say which dates are taken, or where an order is up to. asbk_locked() turns this into an ordinary error. */
 class Asbk_Dates_Unknown extends RuntimeException {}
 
 /**

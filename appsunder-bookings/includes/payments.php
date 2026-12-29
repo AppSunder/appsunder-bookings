@@ -32,6 +32,23 @@ function asbk_order_booking( $order ) {
 	return $id ? asbk_get( $id ) : null;
 }
 
+/**
+ * Whether an order has one of these statuses right now. Read straight from the database, because another request may
+ * have changed the order while this one waited for the lock. Call it inside asbk_locked().
+ *
+ * @throws Asbk_Dates_Unknown When the order could not be read.
+ */
+function asbk_order_is( $order_id, array $statuses ) {
+	global $wpdb;
+	$own = Automattic\WooCommerce\Utilities\OrderUtil::custom_orders_table_usage_is_enabled();
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	$status = $wpdb->get_var( $wpdb->prepare( 'SELECT %i FROM %i WHERE id = %d', $own ? 'status' : 'post_status', $own ? $wpdb->prefix . 'wc_orders' : $wpdb->posts, $order_id ) );
+	if ( $wpdb->last_error ) {
+		throw new Asbk_Dates_Unknown( 'The order could not be read.' );
+	}
+	return in_array( preg_replace( '/^wc-/', '', (string) $status ), $statuses, true );
+}
+
 /** The calendar was busy or the database refused a change: do this step again in a few minutes. */
 function asbk_retry( $step, $order_id ) {
 	if ( as_schedule_single_action( time() + 2 * MINUTE_IN_SECONDS, 'asbk_retry_' . $step, array( $order_id ), 'appsunder-bookings' ) ) {
@@ -71,14 +88,17 @@ function asbk_order_paid( $order_id ) {
 		if ( $payment->settled ) {
 			return 'done';
 		}
+		// Both changes or neither, so a retry starts from the same place and sends the right emails.
+		// phpcs:disable WordPress.DB.DirectDatabaseQuery
+		$wpdb->query( 'START TRANSACTION' );
 		$result = asbk_confirm_paid( $booking->id );
-		if ( ! is_wp_error( $result ) ) {
-			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-			$settled = $wpdb->update( asbk_table( 'payments' ), array( 'settled' => 1 ), array( 'id' => $payment->id ) );
-			if ( ! $settled ) {
-				return asbk_not_saved();
-			}
+		if ( ! is_wp_error( $result ) && ( ! $wpdb->update( asbk_table( 'payments' ), array( 'settled' => 1 ), array( 'id' => $payment->id ) ) || false === $wpdb->query( 'COMMIT' ) ) ) {
+			$result = asbk_not_saved();
 		}
+		if ( is_wp_error( $result ) ) {
+			$wpdb->query( 'ROLLBACK' );
+		}
+		// phpcs:enable WordPress.DB.DirectDatabaseQuery
 		return $result;
 	} );
 	if ( is_wp_error( $result ) ) {
@@ -116,11 +136,15 @@ add_action( 'woocommerce_order_status_completed', 'asbk_order_paid' );
 function asbk_order_waiting( $order_id ) {
 	$order   = wc_get_order( $order_id );
 	$booking = asbk_order_booking( $order );
-	// On a retry the order may have moved on since.
-	if ( ! $booking || ! $order->has_status( 'cod' === $order->get_payment_method() ? array( 'on-hold', 'processing' ) : 'on-hold' ) ) {
+	if ( ! $booking ) {
 		return;
 	}
-	$result = asbk_locked( function () use ( $booking ) {
+	$waiting = 'cod' === $order->get_payment_method() ? array( 'on-hold', 'processing' ) : array( 'on-hold' );
+	$result  = asbk_locked( function () use ( $booking, $order_id, $waiting ) {
+		// The order may have moved on since.
+		if ( ! asbk_order_is( $order_id, $waiting ) ) {
+			return 'done';
+		}
 		$now = asbk_get( $booking->id );
 		if ( ! $now || 'held' !== $now->status ) {
 			return 'done';
@@ -145,10 +169,13 @@ add_action( 'woocommerce_order_status_on-hold', 'asbk_order_waiting' );
 function asbk_order_cancelled( $order_id ) {
 	$order   = wc_get_order( $order_id );
 	$booking = asbk_order_booking( $order );
-	if ( ! $booking || ! $order->has_status( 'cancelled' ) ) {
+	if ( ! $booking ) {
 		return;
 	}
-	$result = asbk_locked( function () use ( $booking ) {
+	$result = asbk_locked( function () use ( $booking, $order_id ) {
+		if ( ! asbk_order_is( $order_id, array( 'cancelled' ) ) ) {
+			return true;
+		}
 		$now = asbk_get( $booking->id );
 		if ( $now && 'held' === $now->status && ! asbk_save( array( 'status' => 'cancelled' ), $now->id ) ) {
 			return asbk_not_saved();
@@ -168,11 +195,14 @@ add_action( 'woocommerce_order_status_cancelled', 'asbk_order_cancelled' );
 function asbk_order_failed( $order_id ) {
 	$order   = wc_get_order( $order_id );
 	$booking = asbk_order_booking( $order );
-	if ( ! $booking || ! $order->has_status( 'failed' ) ) {
+	if ( ! $booking ) {
 		return;
 	}
-	$result = asbk_locked( function () use ( $booking ) {
+	$result = asbk_locked( function () use ( $booking, $order_id ) {
 		global $wpdb;
+		if ( ! asbk_order_is( $order_id, array( 'failed' ) ) ) {
+			return 'done';
+		}
 		$now  = asbk_get( $booking->id );
 		$paid = asbk_paid( $booking->id );
 		if ( ! $now || $wpdb->last_error ) {
