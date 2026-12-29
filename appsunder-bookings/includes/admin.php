@@ -87,7 +87,6 @@ add_action( 'admin_post_asbk', function () {
 } );
 
 function asbk_do_booking( $id ) {
-	$old  = $id ? asbk_get( $id ) : null;
 	$data = array(
 		'course'       => sanitize_text_field( asbk_in( 'course' ) ),
 		'people'       => max( 1, absint( asbk_in( 'people' ) ) ),
@@ -106,17 +105,18 @@ function asbk_do_booking( $id ) {
 		set_transient( 'asbk_retry_' . get_current_user_id(), $data, 300 );
 		asbk_back( 'asbk', $message, true, $args );
 	};
-	if ( $id && ! $old ) {
-		asbk_back( 'asbk', __( 'That booking no longer exists.', 'appsunder-bookings' ), true );
-	}
 	if ( ! $data['start_date'] || ! $data['end_date'] || $data['end_date'] < $data['start_date'] ) {
 		$retry( __( 'Please check the dates. The last day must be on or after the first day.', 'appsunder-bookings' ) );
 	}
 	if ( '' === $data['course'] || '' === $data['first_name'] ) {
 		$retry( __( 'Please enter a course and a first name.', 'appsunder-bookings' ) );
 	}
-	$moved = ! $old || $old->start_date !== $data['start_date'] || $old->end_date !== $data['end_date'];
-	$saved = asbk_locked( function () use ( $data, $id, $old, $moved ) {
+	$saved = asbk_locked( function () use ( $data, $id ) {
+		$old = $id ? asbk_get( $id ) : null;
+		if ( $id && ! $old ) {
+			return new WP_Error( 'gone', __( 'That booking no longer exists.', 'appsunder-bookings' ) );
+		}
+		$moved  = ! $old || $old->start_date !== $data['start_date'] || $old->end_date !== $data['end_date'];
 		$active = ! $old || 'cancelled' !== $old->status;
 		if ( $active && $moved ) {
 			$clash = asbk_overlapping( $data['start_date'], $data['end_date'], $id );
@@ -135,30 +135,30 @@ function asbk_do_booking( $id ) {
 		} elseif ( $moved ) {
 			$data['reminded'] = 0;
 		}
-		return asbk_save( $data, $id );
+		return asbk_save( $data, $id ) ?: asbk_not_saved();
 	} );
 	if ( is_wp_error( $saved ) ) {
 		$retry( $saved->get_error_message() );
 	}
 	$told = false;
-	if ( $saved && '1' === asbk_in( 'tell' ) ) {
-		$told = asbk_mail_customer( asbk_get( $saved ), $old ? 'changed' : 'confirmed' );
+	if ( '1' === asbk_in( 'tell' ) ) {
+		$told = asbk_mail_customer( asbk_get( $saved ), $id ? 'changed' : 'confirmed' );
 	}
-	asbk_back( 'asbk', $told ? __( 'Booking saved and the customer emailed.', 'appsunder-bookings' ) : __( 'Booking saved.', 'appsunder-bookings' ), ! $saved, array( 'booking' => $saved ) );
+	asbk_back( 'asbk', $told ? __( 'Booking saved and the customer emailed.', 'appsunder-bookings' ) : __( 'Booking saved.', 'appsunder-bookings' ), false, array( 'booking' => $saved ) );
 }
 
 function asbk_do_status( $id ) {
-	$booking = asbk_get( $id );
-	$to      = asbk_in( 'to' );
-	$args    = array( 'booking' => $id );
-	if ( ! $booking || ! in_array( $to, array( 'confirmed', 'cancelled' ), true ) || $to === $booking->status ) {
-		asbk_back( 'asbk', __( 'Nothing was changed.', 'appsunder-bookings' ), true );
-	}
-	$ok = asbk_locked( function () use ( $booking, $to, $id ) {
+	$to   = asbk_in( 'to' );
+	$args = array( 'booking' => $id );
+	$ok   = asbk_locked( function () use ( $to, $id ) {
+		$booking = asbk_get( $id );
+		if ( ! $booking || ! in_array( $to, array( 'confirmed', 'cancelled' ), true ) || $to === $booking->status ) {
+			return new WP_Error( 'same', __( 'Nothing was changed.', 'appsunder-bookings' ) );
+		}
 		if ( 'confirmed' === $to && asbk_overlapping( $booking->start_date, $booking->end_date, $id ) ) {
 			return new WP_Error( 'clash', __( 'Another booking has these dates. Change the dates first.', 'appsunder-bookings' ) );
 		}
-		return asbk_save( array( 'status' => $to ), $id );
+		return asbk_save( array( 'status' => $to ), $id ) ?: asbk_not_saved();
 	} );
 	if ( is_wp_error( $ok ) ) {
 		asbk_back( 'asbk', $ok->get_error_message(), true, $args );
@@ -177,23 +177,50 @@ function asbk_do_payment( $id ) {
 	if ( ! $booking || 0.0 === $amount ) {
 		asbk_back( 'asbk', __( 'Please enter an amount.', 'appsunder-bookings' ), true, array( 'booking' => $id ) );
 	}
-	asbk_add_payment( $id, $amount, sanitize_text_field( asbk_in( 'method' ) ) ?: __( 'Recorded by hand', 'appsunder-bookings' ) );
-	if ( 'held' !== $booking->status ) {
-		asbk_close_unpaid_orders( $id );
+	$method = sanitize_text_field( asbk_in( 'method' ) ) ?: __( 'Recorded by hand', 'appsunder-bookings' );
+	$result = asbk_locked( function () use ( $id, $amount, $method ) {
+		if ( ! asbk_add_payment( $id, $amount, $method ) ) {
+			return asbk_not_saved();
+		}
+		$result = 'recorded';
+		if ( $amount > 0 && 'held' === asbk_get( $id )->status ) {
+			// Money has arrived, so the dates must not be given away when the time limit passes.
+			$result = asbk_confirm_paid( $id );
+			$result = is_wp_error( $result ) ? 'unsure' : $result;
+		}
+		if ( 'held' !== asbk_get( $id )->status ) {
+			asbk_close_unpaid_orders( $id );
+		}
+		return $result;
+	} );
+	if ( is_wp_error( $result ) ) {
+		asbk_back( 'asbk', $result->get_error_message(), true, array( 'booking' => $id ) );
 	}
-	asbk_back( 'asbk', __( 'Payment recorded.', 'appsunder-bookings' ), false, array( 'booking' => $id ) );
+	$text = array(
+		'recorded'  => __( 'Payment recorded.', 'appsunder-bookings' ),
+		'confirmed' => __( 'Payment recorded and booking confirmed. No email was sent.', 'appsunder-bookings' ),
+		'clash'     => __( 'Payment recorded, but another booking has these dates. Change the dates first.', 'appsunder-bookings' ),
+		'unsure'    => __( 'Payment recorded, but the booking could not be confirmed. Please confirm it below.', 'appsunder-bookings' ),
+	);
+	asbk_back( 'asbk', $text[ $result ] ?? $text['recorded'], in_array( $result, array( 'clash', 'unsure' ), true ), array( 'booking' => $id ) );
 }
 
 function asbk_do_balance( $id ) {
-	$booking = asbk_get( $id );
-	$owed    = $booking ? round( $booking->total - asbk_paid( $id ), 2 ) : 0;
-	$args    = array( 'booking' => $id );
-	if ( $owed <= 0 || ! in_array( $booking->status, array( 'confirmed', 'pending' ), true ) ) {
-		asbk_back( 'asbk', __( 'There is nothing left to pay on this booking.', 'appsunder-bookings' ), true, $args );
+	$args  = array( 'booking' => $id );
+	$order = asbk_locked( function () use ( $id ) {
+		$booking = asbk_get( $id );
+		$paid    = asbk_paid( $id );
+		$owed    = $booking ? round( $booking->total - $paid, 2 ) : 0;
+		if ( $owed <= 0 || ! in_array( $booking->status, array( 'confirmed', 'pending' ), true ) ) {
+			return new WP_Error( 'paid', __( 'There is nothing left to pay on this booking.', 'appsunder-bookings' ) );
+		}
+		asbk_close_unpaid_orders( $id );
+		return asbk_order( $booking, $owed, $paid > 0 ? __( 'Balance', 'appsunder-bookings' ) : __( 'Full payment', 'appsunder-bookings' ) );
+	} );
+	if ( is_wp_error( $order ) ) {
+		asbk_back( 'asbk', $order->get_error_message(), true, $args );
 	}
-	asbk_close_unpaid_orders( $id );
-	$order = asbk_order( $booking, $owed, asbk_paid( $id ) > 0 ? __( 'Balance', 'appsunder-bookings' ) : __( 'Full payment', 'appsunder-bookings' ) );
-	$sent  = ! is_wp_error( $order ) && asbk_mail_customer( $booking, 'balance', $order->get_checkout_payment_url() );
+	$sent = asbk_mail_customer( asbk_get( $id ), 'balance', $order->get_checkout_payment_url() );
 	asbk_back( 'asbk', $sent ? __( 'Payment link emailed to the customer.', 'appsunder-bookings' ) : __( 'The payment link could not be emailed.', 'appsunder-bookings' ), ! $sent, $args );
 }
 

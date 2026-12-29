@@ -4,6 +4,13 @@ global $wpdb; $fail = 0; $n = 0;
 $ok = function ( $what, $pass ) use ( &$fail, &$n ) { $n++; if ( ! $pass ) { $fail++; echo "FAIL $what\n"; } };
 $keep = array(); foreach ( array( 'asbk_courses', 'asbk_locations', 'asbk_holidays', 'asbk_settings' ) as $o ) { $keep[ $o ] = get_option( $o ); }
 $first_id = (int) $wpdb->get_var( 'SELECT MAX(id) FROM ' . asbk_table( 'bookings' ) );
+// Puts everything back, even if a check crashes.
+register_shutdown_function( function () use ( $keep, $first_id, &$break ) {
+	global $wpdb; $break = '';
+	$orders = function ( $id ) { return wc_get_orders( array( 'limit' => -1, 'meta_key' => '_asbk_booking', 'meta_value' => $id ) ); };
+	foreach ( $wpdb->get_col( 'SELECT id FROM ' . asbk_table( 'bookings' ) . " WHERE id > $first_id" ) as $id ) { foreach ( $orders( $id ) as $o ) { $o->delete( true ); } $wpdb->delete( asbk_table( 'payments' ), array( 'booking_id' => $id ) ); $wpdb->delete( asbk_table( 'bookings' ), array( 'id' => $id ) ); }
+	foreach ( $keep as $o => $v ) { update_option( $o, $v ); }
+} );
 $mails = array(); add_filter( 'pre_wp_mail', function ( $r, $a ) use ( &$mails ) { $mails[] = $a; return true; }, 99, 2 );
 $_SERVER['REMOTE_ADDR'] = '198.51.100.' . wp_rand( 1, 250 );
 update_option( 'asbk_settings', array( 'notify_email' => 'owner@example.com' ) );
@@ -69,6 +76,57 @@ $ok( 'calendar safe and folded', 1 === substr_count( $ics, "\r\nBEGIN:VEVENT\r\n
 asbk_save( array( 'start_date' => $D( 5 ), 'end_date' => $D( 7 ) ), $b->id ); $mails = array(); do_action( 'asbk_daily' ); do_action( 'asbk_daily' );
 $ok( 'one reminder', 1 === count( array_filter( $mails, function ( $m ) { return 0 === strpos( $m['subject'], 'Reminder' ); } ) ) );
 
-foreach ( $wpdb->get_col( 'SELECT id FROM ' . asbk_table( 'bookings' ) . " WHERE id > $first_id" ) as $id ) { foreach ( $orders( $id ) as $o ) { $o->delete( true ); } $wpdb->delete( asbk_table( 'payments' ), array( 'booking_id' => $id ) ); $wpdb->delete( asbk_table( 'bookings' ), array( 'id' => $id ) ); }
-foreach ( $keep as $o => $v ) { update_option( $o, $v ); }
+// Owner actions. Each handler ends in a redirect, caught here. $break makes matching queries fail.
+$break = ''; add_filter( 'query', function ( $q ) use ( &$break ) { return $break && preg_match( $break, $q ) ? 'SELECT broken FROM nowhere_at_all' : $q; } );
+$sd = $wpdb->suppress_errors( true );
+require_once WP_PLUGIN_DIR . '/appsunder-bookings/includes/admin.php';
+add_filter( 'wp_redirect', function () { throw new Exception( 'back' ); } );
+$do = function ( $what, $id, $in = array() ) use ( &$mails ) { $_POST = wp_slash( $in ); $mails = array(); try { call_user_func( 'asbk_do_' . $what, $id ); } catch ( Exception $e ) { unset( $e ); } $m = get_transient( 'asbk_msg_' . get_current_user_id() ); delete_transient( 'asbk_msg_' . get_current_user_id() ); return $m; };
+$T = asbk_table( 'bookings' ); $P = asbk_table( 'payments' );
+$make = function ( $day, $status, $total = 1000 ) use ( $D ) { return asbk_save( array( 'course' => 'C', 'location' => 'L', 'start_date' => $D( $day ), 'end_date' => $D( $day + 2 ), 'first_name' => 'T', 'email' => 't@example.com', 'phone' => '1', 'status' => $status, 'hold_until' => time() + 600, 'total' => $total ) ); };
+$lock_sql = '/GET_LOCK/'; $save_sql = "/^UPDATE `$T`/"; $retries = function ( $h, $id ) { return count( as_get_scheduled_actions( array( 'hook' => 'asbk_retry_' . $h, 'args' => array( $id ), 'status' => 'pending' ) ) ); };
+
+$x = $make( 200, 'confirmed' ); $break = $save_sql; $m = $do( 'status', $x, array( 'to' => 'cancelled', 'tell' => '1' ) ); $break = '';
+$ok( 'failed cancel says so, no email', $m[1] && ! $mails && 'confirmed' === asbk_get( $x )->status );
+$form = array( 'course' => 'C', 'people' => '1', 'first_name' => 'T', 'email' => 't@example.com', 'total' => '1000', 'start_date' => $D( 200 ), 'end_date' => $D( 202 ) );
+$break = $save_sql; $m = $do( 'booking', $x, $form + array( 'tell' => '1' ) ); $break = '';
+$ok( 'failed edit says so, no email', $m[1] && ! $mails );
+// Someone else confirms the booking while the owner's save waits for the lock.
+$c = $make( 210, 'cancelled' ); $y = $make( 220, 'confirmed' ); $once = false;
+$race = function ( $q ) use ( &$once, $wpdb, $T, $c ) { if ( ! $once && false !== strpos( $q, 'GET_LOCK' ) ) { $once = true; $wpdb->dbh->query( "UPDATE `$T` SET status='confirmed' WHERE id=$c" ); } return $q; };
+add_filter( 'query', $race ); $m = $do( 'booking', $c, array( 'start_date' => $D( 220 ), 'end_date' => $D( 222 ) ) + $form ); remove_filter( 'query', $race );
+$ok( 'edit sees a change made while waiting', $m[1] && $D( 210 ) === asbk_get( $c )->start_date );
+
+$h = $make( 230, 'held' ); $ho = asbk_order( asbk_get( $h ), 1000, 'Full' ); $break = "/^INSERT INTO `?$P/"; $m = $do( 'payment', $h, array( 'amount' => '1000' ) ); $break = '';
+$ok( 'failed payment says so and leaves the order open', $m[1] && 0.0 === asbk_paid( $h ) && 'pending' === wc_get_order( $ho->get_id() )->get_status() );
+$m = $do( 'payment', $h, array( 'amount' => '1000' ) );
+$ok( 'cash on a held booking confirms it and closes the order', ! $m[1] && 'confirmed' === asbk_get( $h )->status && 'cancelled' === wc_get_order( $ho->get_id() )->get_status() );
+
+$z = $make( 240, 'confirmed' ); $do( 'balance', $z ); $o1 = $orders( $z )[0]; $o1->update_status( 'on-hold' ); $do( 'balance', $z );
+$open = array_filter( $orders( $z ), function ( $o ) { return ! $o->has_status( 'cancelled' ); } );
+$ok( 'only one balance order stays open, bank transfer ones too', 1 === count( $open ) && 2 === count( $orders( $z ) ) );
+$break = $lock_sql; $m = $do( 'balance', $z ); $break = ''; $ok( 'busy calendar sends no payment link', $m[1] && ! $mails && 2 === count( $orders( $z ) ) );
+
+// Online payment while the calendar is busy or the database refuses, then the retry.
+foreach ( array( 'busy' => $lock_sql, 'refused' => $save_sql ) as $why => $sql ) {
+	$q = $make( 'busy' === $why ? 250 : 260, 'held' ); $qo = asbk_order( asbk_get( $q ), 1000, 'Full' ); $mails = array(); $break = $sql; $qo->payment_complete( 'T' . $why ); $break = '';
+	$ok( "payment kept, not confirmed, retry planned: $why", 1000.0 === asbk_paid( $q ) && 'held' === asbk_get( $q )->status && ! $mails && $retries( 'asbk_order_paid', $qo->get_id() ) > 0 );
+	do_action( 'asbk_retry_asbk_order_paid', $qo->get_id() ); do_action( 'asbk_retry_asbk_order_paid', $qo->get_id() );
+	$ok( "retry confirms once: $why", 'confirmed' === asbk_get( $q )->status && 1000.0 === asbk_paid( $q ) && 2 === count( $mails ) );
+}
+// A confirmed booking stays confirmed when more money comes, even beside a pending one.
+$w = $make( 270, 'confirmed' ); $make( 270, 'pending' ); asbk_order( asbk_get( $w ), 100, 'Balance' )->payment_complete( 'T9' );
+$ok( 'confirmed stays confirmed', 'confirmed' === asbk_get( $w )->status );
+// Bank transfer chosen after the time limit, when someone else has the dates.
+$v = $make( 280, 'held' ); asbk_save( array( 'hold_until' => time() - 5 ), $v ); $make( 280, 'confirmed' ); $mails = array(); asbk_order( asbk_get( $v ), 1000, 'Full' )->update_status( 'on-hold' );
+$ok( 'late bank transfer does not double book', 'cancelled' === asbk_get( $v )->status && false !== strpos( implode( array_column( $mails, 'subject' ) ), 'attention' ) );
+
+// Privacy tools.
+$erase = apply_filters( 'wp_privacy_personal_data_erasers', array() )['appsunder-bookings']['callback']; $export = apply_filters( 'wp_privacy_personal_data_exporters', array() )['appsunder-bookings']['callback'];
+$old = $make( -20, 'confirmed' ); asbk_save( array( 'email' => 'p@example.com' ), $old );
+$break = "/^SELECT \* FROM `$T` WHERE email/"; $ok( 'unreadable data is an error, not empty', is_wp_error( $erase( 'p@example.com' ) ) && is_wp_error( $export( 'p@example.com' ) ) );
+$break = $save_sql; $r = $erase( 'p@example.com' ); $break = ''; $ok( 'failed erase is reported', 0 === $r['items_removed'] && 1 === $r['items_retained'] && $r['messages'] );
+$r = $erase( 'p@example.com' ); $ok( 'erase works', 1 === $r['items_removed'] && '' === asbk_get( $old )->first_name );
+as_unschedule_all_actions( 'asbk_retry_asbk_order_paid' ); as_unschedule_all_actions( 'asbk_retry_asbk_order_waiting' ); $wpdb->suppress_errors( $sd ); $_POST = array();
+
 echo $fail ? "$fail of $n failed\n" : "all $n passed\n";

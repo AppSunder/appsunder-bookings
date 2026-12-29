@@ -32,6 +32,13 @@ function asbk_order_booking( $order ) {
 	return $id ? asbk_get( $id ) : null;
 }
 
+/** The calendar was busy or the database refused a change: do this step again in a few minutes. */
+function asbk_retry( $step, $order_id ) {
+	as_schedule_single_action( time() + 2 * MINUTE_IN_SECONDS, 'asbk_retry_' . $step, array( $order_id ), 'appsunder-bookings' );
+}
+add_action( 'asbk_retry_asbk_order_paid', 'asbk_order_paid' );
+add_action( 'asbk_retry_asbk_order_waiting', 'asbk_order_waiting' );
+
 /** Money has arrived for an order. Safe to call more than once. */
 function asbk_order_paid( $order_id ) {
 	$order   = wc_get_order( $order_id );
@@ -44,23 +51,31 @@ function asbk_order_paid( $order_id ) {
 		asbk_order_waiting( $order_id );
 		return;
 	}
-	if ( ! asbk_add_payment( $booking->id, (float) $order->get_total(), $order->get_payment_method_title(), 'order:' . $order->get_id() ) ) {
+	$ref    = 'order:' . $order->get_id();
+	$stored = asbk_add_payment( $booking->id, (float) $order->get_total(), $order->get_payment_method_title(), $ref );
+	$result = ! $stored ? asbk_not_saved() : asbk_locked( function () use ( $booking, $ref ) {
+		global $wpdb;
+		$payment = asbk_payment_for( $ref );
+		if ( ! $payment ) {
+			return asbk_not_saved();
+		}
+		if ( $payment->settled ) {
+			return 'done';
+		}
+		$result = asbk_confirm_paid( $booking->id );
+		if ( ! is_wp_error( $result ) ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+			$wpdb->update( asbk_table( 'payments' ), array( 'settled' => 1 ), array( 'id' => $payment->id ) );
+		}
+		return $result;
+	} );
+	if ( is_wp_error( $result ) ) {
+		asbk_retry( 'asbk_order_paid', $order_id );
 		return;
 	}
-	$result = asbk_locked( function () use ( $booking ) {
-		$now = asbk_get( $booking->id );
-		if ( 'cancelled' === $now->status || asbk_overlapping( $now->start_date, $now->end_date, $now->id ) ) {
-			if ( 'cancelled' !== $now->status ) {
-				asbk_save( array( 'status' => 'pending' ), $now->id );
-			}
-			return 'clash';
-		}
-		if ( 'confirmed' === $now->status ) {
-			return 'extra';
-		}
-		asbk_save( array( 'status' => 'confirmed' ), $now->id );
-		return 'confirmed';
-	} );
+	if ( 'done' === $result ) {
+		return;
+	}
 	$booking = asbk_get( $booking->id );
 	if ( 'confirmed' === $result ) {
 		asbk_mail_customer( $booking, 'confirmed' );
@@ -72,12 +87,15 @@ function asbk_order_paid( $order_id ) {
 		asbk_mail_owner( $booking, __( 'Booking needs your attention', 'appsunder-bookings' ), __( 'A customer has paid, but the booking could not be confirmed because it was cancelled or its dates are taken. Please contact them to agree on new dates or refund them.', 'appsunder-bookings' ) );
 	}
 }
+
 /** This plugin sends its own emails for a paid booking, so the shop's "order complete" ones are not needed too. */
 function asbk_quiet_shop_email( $enabled, $order ) {
 	return $order instanceof WC_Order && $order->get_meta( '_asbk_booking' ) ? false : $enabled;
 }
 add_filter( 'woocommerce_email_enabled_customer_completed_order', 'asbk_quiet_shop_email', 10, 2 );
 add_filter( 'woocommerce_email_enabled_new_order', 'asbk_quiet_shop_email', 10, 2 );
+add_filter( 'woocommerce_email_enabled_cancelled_order', 'asbk_quiet_shop_email', 10, 2 );
+add_filter( 'woocommerce_email_enabled_customer_cancelled_order', 'asbk_quiet_shop_email', 10, 2 );
 add_action( 'woocommerce_payment_complete', 'asbk_order_paid' );
 add_action( 'woocommerce_order_status_processing', 'asbk_order_paid' );
 add_action( 'woocommerce_order_status_completed', 'asbk_order_paid' );
@@ -85,18 +103,38 @@ add_action( 'woocommerce_order_status_completed', 'asbk_order_paid' );
 /** The customer chose a slow method such as bank transfer: keep their dates until the owner decides. */
 function asbk_order_waiting( $order_id ) {
 	$booking = asbk_order_booking( wc_get_order( $order_id ) );
-	if ( ! $booking || 'held' !== $booking->status ) {
+	if ( ! $booking ) {
 		return;
 	}
-	asbk_save( array( 'status' => 'pending' ), $booking->id );
-	asbk_mail_owner( asbk_get( $booking->id ), __( 'Booking waiting for payment', 'appsunder-bookings' ), __( 'A customer has booked and will pay another way. Their dates are kept until you confirm or cancel the booking.', 'appsunder-bookings' ) );
+	$result = asbk_locked( function () use ( $booking ) {
+		$now = asbk_get( $booking->id );
+		if ( ! $now || 'held' !== $now->status ) {
+			return 'done';
+		}
+		// The time limit may have passed and someone else may have the dates by now.
+		$clash = asbk_overlapping( $now->start_date, $now->end_date, $now->id );
+		if ( ! asbk_save( array( 'status' => $clash ? 'cancelled' : 'pending' ), $now->id ) ) {
+			return asbk_not_saved();
+		}
+		return $clash ? 'clash' : 'pending';
+	} );
+	if ( is_wp_error( $result ) ) {
+		asbk_retry( 'asbk_order_waiting', $order_id );
+	} elseif ( 'pending' === $result ) {
+		asbk_mail_owner( asbk_get( $booking->id ), __( 'Booking waiting for payment', 'appsunder-bookings' ), __( 'A customer has booked and will pay another way. Their dates are kept until you confirm or cancel the booking.', 'appsunder-bookings' ) );
+	} elseif ( 'clash' === $result ) {
+		asbk_mail_owner( asbk_get( $booking->id ), __( 'Booking needs your attention', 'appsunder-bookings' ), __( 'A customer has booked and will pay another way, but someone else took the dates first. This booking was cancelled. Please contact them to agree on new dates.', 'appsunder-bookings' ) );
+	}
 }
 add_action( 'woocommerce_order_status_on-hold', 'asbk_order_waiting' );
 
 add_action( 'woocommerce_order_status_cancelled', function ( $order_id ) {
 	$booking = asbk_order_booking( wc_get_order( $order_id ) );
-	if ( $booking && 'held' === $booking->status ) {
-		asbk_save( array( 'status' => 'cancelled' ), $booking->id );
+	if ( $booking ) {
+		asbk_locked( function () use ( $booking ) {
+			$now = asbk_get( $booking->id );
+			return $now && 'held' === $now->status && asbk_save( array( 'status' => 'cancelled' ), $now->id );
+		} );
 	}
 } );
 
@@ -114,12 +152,15 @@ add_action( 'woocommerce_before_pay_action', function ( $order ) {
 	if ( ! $booking || in_array( $booking->status, array( 'confirmed', 'pending' ), true ) ) {
 		return;
 	}
-	$ok = 'held' === $booking->status && true === asbk_locked( function () use ( $booking ) {
-		if ( asbk_overlapping( $booking->start_date, $booking->end_date, $booking->id ) ) {
+	$ok = true === asbk_locked( function () use ( $booking ) {
+		$now = asbk_get( $booking->id );
+		if ( $now && in_array( $now->status, array( 'confirmed', 'pending' ), true ) ) {
+			return true;
+		}
+		if ( ! $now || 'held' !== $now->status || asbk_overlapping( $now->start_date, $now->end_date, $now->id ) ) {
 			return false;
 		}
-		asbk_save( array( 'hold_until' => time() + 60 * (int) asbk_setting( 'hold_minutes' ) ), $booking->id );
-		return true;
+		return (bool) asbk_save( array( 'hold_until' => time() + 60 * (int) asbk_setting( 'hold_minutes' ) ), $now->id );
 	} );
 	if ( ! $ok ) {
 		wc_add_notice( __( 'Sorry, these dates are no longer available. You have not been charged. Please choose new dates.', 'appsunder-bookings' ), 'error' );
@@ -141,7 +182,7 @@ add_action( 'woocommerce_before_thankyou', function ( $order_id ) {
 function asbk_close_unpaid_orders( $booking_id ) {
 	$orders = wc_get_orders( array(
 		'limit'      => -1,
-		'status'     => array( 'pending', 'failed' ),
+		'status'     => array( 'pending', 'failed', 'on-hold' ),
 		'meta_key'   => '_asbk_booking', // phpcs:ignore WordPress.DB.SlowDBQuery
 		'meta_value' => $booking_id, // phpcs:ignore WordPress.DB.SlowDBQuery
 	) );

@@ -45,6 +45,7 @@ function asbk_install() {
 		amount decimal(12,2) NOT NULL,
 		method varchar(100) NOT NULL DEFAULT '',
 		ref varchar(60) DEFAULT NULL,
+		settled tinyint(1) NOT NULL DEFAULT 0,
 		paid_at datetime NOT NULL,
 		PRIMARY KEY  (id),
 		UNIQUE KEY ref (ref),
@@ -193,14 +194,20 @@ function asbk_open_dates( $days ) {
 /** Runs $fn while no other request can take a date. */
 function asbk_locked( callable $fn ) {
 	global $wpdb;
+	static $mine = false;
+	if ( $mine ) {
+		return $fn();
+	}
 	$name = substr( 'asbk_' . md5( DB_NAME . $wpdb->prefix ), 0, 60 );
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 	if ( '1' !== (string) $wpdb->get_var( $wpdb->prepare( 'SELECT GET_LOCK(%s, 8)', $name ) ) ) {
 		return new WP_Error( 'asbk_busy', __( 'The calendar is busy. Please try again in a moment.', 'appsunder-bookings' ), array( 'status' => 503 ) );
 	}
+	$mine = true;
 	try {
 		return $fn();
 	} finally {
+		$mine = false;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
 		$wpdb->query( $wpdb->prepare( 'SELECT RELEASE_LOCK(%s)', $name ) );
 	}
@@ -239,7 +246,14 @@ function asbk_paid( $booking_id ) {
 	return (float) $wpdb->get_var( $wpdb->prepare( 'SELECT COALESCE(SUM(amount),0) FROM %i WHERE booking_id = %d', asbk_table( 'payments' ), $booking_id ) );
 }
 
-/** Records money in or out. A repeated $ref is ignored, so one order can never count twice. */
+/** The payment stored for an order or refund, or null. */
+function asbk_payment_for( $ref ) {
+	global $wpdb;
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
+	return $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM %i WHERE ref = %s', asbk_table( 'payments' ), $ref ) );
+}
+
+/** Records money in or out. True when it is stored. A repeated $ref is stored only once, so one order can never count twice. */
 function asbk_add_payment( $booking_id, $amount, $method, $ref = null ) {
 	global $wpdb;
 	$now = current_time( 'mysql', true );
@@ -248,7 +262,35 @@ function asbk_add_payment( $booking_id, $amount, $method, $ref = null ) {
 		return 1 === $wpdb->query( $wpdb->prepare( 'INSERT INTO %i (booking_id, amount, method, paid_at) VALUES (%d, %f, %s, %s)', asbk_table( 'payments' ), $booking_id, $amount, $method, $now ) );
 	}
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-	return 1 === $wpdb->query( $wpdb->prepare( 'INSERT IGNORE INTO %i (booking_id, amount, method, ref, paid_at) VALUES (%d, %f, %s, %s, %s)', asbk_table( 'payments' ), $booking_id, $amount, $method, $ref, $now ) );
+	$wpdb->query( $wpdb->prepare( 'INSERT IGNORE INTO %i (booking_id, amount, method, ref, paid_at) VALUES (%d, %f, %s, %s, %s)', asbk_table( 'payments' ), $booking_id, $amount, $method, $ref, $now ) );
+	return null !== asbk_payment_for( $ref );
+}
+
+/** The message shown when the database refuses a change. */
+function asbk_not_saved() {
+	return new WP_Error( 'asbk_db', __( 'That could not be saved. Please try again.', 'appsunder-bookings' ), array( 'status' => 500 ) );
+}
+
+/**
+ * Confirms a booking that has been paid for. Call it inside asbk_locked().
+ * Returns confirmed, extra (it already was), clash (cancelled, or its dates are taken) or an error.
+ */
+function asbk_confirm_paid( $id ) {
+	$now = asbk_get( $id );
+	if ( ! $now ) {
+		return asbk_not_saved();
+	}
+	if ( 'confirmed' === $now->status ) {
+		return 'extra';
+	}
+	if ( 'cancelled' === $now->status ) {
+		return 'clash';
+	}
+	$clash = asbk_overlapping( $now->start_date, $now->end_date, $id );
+	if ( ! asbk_save( array( 'status' => $clash ? 'pending' : 'confirmed' ), $id ) ) {
+		return asbk_not_saved();
+	}
+	return $clash ? 'clash' : 'confirmed';
 }
 
 /** What a customer pays now if they choose the deposit. Zero means the course has no deposit. */
