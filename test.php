@@ -121,12 +121,29 @@ $ok( 'confirmed stays confirmed', 'confirmed' === asbk_get( $w )->status );
 $v = $make( 280, 'held' ); asbk_save( array( 'hold_until' => time() - 5 ), $v ); $make( 280, 'confirmed' ); $mails = array(); asbk_order( asbk_get( $v ), 1000, 'Full' )->update_status( 'on-hold' );
 $ok( 'late bank transfer does not double book', 'cancelled' === asbk_get( $v )->status && false !== strpos( implode( array_column( $mails, 'subject' ) ), 'attention' ) );
 
+// Second review round.
+$over_sql = "/^SELECT \* FROM `$T` WHERE start_date/";
+$q = $make( 290, 'held' ); $make( 290, 'confirmed' ); $qo = asbk_order( asbk_get( $q ), 1000, 'Full' ); $break = $over_sql; $qo->payment_complete( 'T10' ); $break = '';
+$ok( 'unknown dates never confirm', 'held' === asbk_get( $q )->status && $retries( 'asbk_order_paid', $qo->get_id() ) > 0 );
+$q = $make( 300, 'pending' ); $break = $over_sql; $m = $do( 'status', $q, array( 'to' => 'confirmed' ) ); $r = $post( array( 'date' => $D( 310 ) ) ); $g = new WP_REST_Request( 'GET', '/asbk/v1/dates' ); $g->set_param( 'course', 1 ); $g = rest_do_request( $g ); $break = '';
+$ok( 'unknown dates stop the owner, a booking and the calendar', $m[1] && 'pending' === asbk_get( $q )->status && in_array( $r->get_status(), array( 429, 500 ), true ) && 500 === $g->get_status() );
+$q = $make( 320, 'held' ); $qo = asbk_order( asbk_get( $q ), 1000, 'Full' ); $break = "/^UPDATE `$P`/"; $mails = array(); $qo->payment_complete( 'T11' ); $break = '';
+$ok( 'unsettled payment waits for the retry, no email yet', ! $mails && $retries( 'asbk_order_paid', $qo->get_id() ) > 0 ); do_action( 'asbk_retry_asbk_order_paid', $qo->get_id() ); do_action( 'asbk_retry_asbk_order_paid', $qo->get_id() );
+$ok( 'settled once', 'confirmed' === asbk_get( $q )->status && 2 === count( $mails ) );
+$q = $make( 330, 'held' ); $qo = asbk_order( asbk_get( $q ), 1000, 'Full' ); $qo->update_status( 'on-hold' ); $was = asbk_get( $q )->status; $mails = array(); $qo->update_status( 'failed' ); $b = asbk_get( $q );
+$ok( 'failed slow payment frees the dates after the time limit, owner told', 'pending' === $was && 'held' === $b->status && $b->hold_until > time() && 1 === count( preg_grep( '/payment failed/', array_column( $mails, 'subject' ) ) ) );
+do_action( 'asbk_retry_asbk_order_waiting', $qo->get_id() ); $ok( 'late retry does not keep a failed order', 'held' === asbk_get( $q )->status );
+$q = $make( 340, 'held' ); $qo = asbk_order( asbk_get( $q ), 1000, 'Full' ); $break = $lock_sql; $qo->update_status( 'cancelled' ); $break = ''; $was = asbk_get( $q )->status; do_action( 'asbk_retry_asbk_order_cancelled', $qo->get_id() );
+$ok( 'cancelling is retried', 'held' === $was && 'cancelled' === asbk_get( $q )->status );
+$no = function () { return 0; }; add_filter( 'pre_as_schedule_single_action', $no ); $q = $make( 350, 'held' ); $qo = asbk_order( asbk_get( $q ), 1000, 'Full' ); $mails = array(); $break = $lock_sql; $qo->payment_complete( 'T12' ); $break = ''; remove_filter( 'pre_as_schedule_single_action', $no );
+$ok( 'owner told when a retry cannot be planned', false !== strpos( implode( array_column( $mails, 'subject' ) ), 'attention' ) );
+
 // Privacy tools.
 $erase = apply_filters( 'wp_privacy_personal_data_erasers', array() )['appsunder-bookings']['callback']; $export = apply_filters( 'wp_privacy_personal_data_exporters', array() )['appsunder-bookings']['callback'];
 $old = $make( -20, 'confirmed' ); asbk_save( array( 'email' => 'p@example.com' ), $old );
 $break = "/^SELECT \* FROM `$T` WHERE email/"; $ok( 'unreadable data is an error, not empty', is_wp_error( $erase( 'p@example.com' ) ) && is_wp_error( $export( 'p@example.com' ) ) );
 $break = $save_sql; $r = $erase( 'p@example.com' ); $break = ''; $ok( 'failed erase is reported', 0 === $r['items_removed'] && 1 === $r['items_retained'] && $r['messages'] );
 $r = $erase( 'p@example.com' ); $ok( 'erase works', 1 === $r['items_removed'] && '' === asbk_get( $old )->first_name );
-as_unschedule_all_actions( 'asbk_retry_asbk_order_paid' ); as_unschedule_all_actions( 'asbk_retry_asbk_order_waiting' ); $wpdb->suppress_errors( $sd ); $_POST = array();
+as_unschedule_all_actions( 'asbk_retry_asbk_order_paid' ); as_unschedule_all_actions( 'asbk_retry_asbk_order_waiting' ); as_unschedule_all_actions( 'asbk_retry_asbk_order_cancelled' ); $wpdb->suppress_errors( $sd ); $_POST = array();
 
 echo $fail ? "$fail of $n failed\n" : "all $n passed\n";

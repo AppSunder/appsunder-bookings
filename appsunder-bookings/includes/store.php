@@ -157,15 +157,26 @@ function asbk_holiday_on( $day ) {
 	return null;
 }
 
-/** Bookings that take up any day in the range. */
+/** The database could not say which dates are taken. asbk_locked() turns this into an ordinary error. */
+class Asbk_Dates_Unknown extends RuntimeException {}
+
+/**
+ * Bookings that take up any day in the range. A failed query looks like "nothing booked", so it is never returned as that.
+ *
+ * @throws Asbk_Dates_Unknown When the dates could not be read.
+ */
 function asbk_overlapping( $start, $end, $except = 0 ) {
 	global $wpdb;
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery
-	return $wpdb->get_results( $wpdb->prepare(
+	$rows = $wpdb->get_results( $wpdb->prepare(
 		"SELECT * FROM %i WHERE start_date <= %s AND end_date >= %s AND id <> %d
 		 AND ( status IN ('pending','confirmed') OR ( status = 'held' AND hold_until > %d ) ) ORDER BY start_date",
 		asbk_table( 'bookings' ), $end, $start, $except, time()
 	) );
+	if ( $wpdb->last_error ) {
+		throw new Asbk_Dates_Unknown( 'The bookings could not be read.' );
+	}
+	return $rows;
 }
 
 /** Every start date a customer may pick for a course of this many days. */
@@ -206,6 +217,8 @@ function asbk_locked( callable $fn ) {
 	$mine = true;
 	try {
 		return $fn();
+	} catch ( Asbk_Dates_Unknown $e ) {
+		return asbk_not_saved();
 	} finally {
 		$mine = false;
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery
@@ -286,7 +299,11 @@ function asbk_confirm_paid( $id ) {
 	if ( 'cancelled' === $now->status ) {
 		return 'clash';
 	}
-	$clash = asbk_overlapping( $now->start_date, $now->end_date, $id );
+	try {
+		$clash = asbk_overlapping( $now->start_date, $now->end_date, $id );
+	} catch ( Asbk_Dates_Unknown $e ) {
+		return asbk_not_saved();
+	}
 	if ( ! asbk_save( array( 'status' => $clash ? 'pending' : 'confirmed' ), $id ) ) {
 		return asbk_not_saved();
 	}

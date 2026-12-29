@@ -24,7 +24,12 @@ function asbk_rest_dates( WP_REST_Request $req ) {
 	if ( ! $course ) {
 		return new WP_Error( 'asbk_course', __( 'Please choose a course.', 'appsunder-bookings' ), array( 'status' => 400 ) );
 	}
-	$res = new WP_REST_Response( array( 'days' => (int) $course['days'], 'open' => asbk_open_dates( (int) $course['days'] ) ) );
+	try {
+		$open = asbk_open_dates( (int) $course['days'] );
+	} catch ( Asbk_Dates_Unknown $e ) {
+		return asbk_not_saved();
+	}
+	$res = new WP_REST_Response( array( 'days' => (int) $course['days'], 'open' => $open ) );
 	$res->header( 'Cache-Control', 'no-store, max-age=0' );
 	$res->header( 'X-LiteSpeed-Cache-Control', 'no-cache' );
 	return $res;

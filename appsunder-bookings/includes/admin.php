@@ -210,7 +210,10 @@ function asbk_do_balance( $id ) {
 	$order = asbk_locked( function () use ( $id ) {
 		$booking = asbk_get( $id );
 		$paid    = asbk_paid( $id );
-		$owed    = $booking ? round( $booking->total - $paid, 2 ) : 0;
+		if ( $GLOBALS['wpdb']->last_error ) {
+			return asbk_not_saved();
+		}
+		$owed = $booking ? round( $booking->total - $paid, 2 ) : 0;
 		if ( $owed <= 0 || ! in_array( $booking->status, array( 'confirmed', 'pending' ), true ) ) {
 			return new WP_Error( 'paid', __( 'There is nothing left to pay on this booking.', 'appsunder-bookings' ) );
 		}
@@ -238,8 +241,13 @@ function asbk_do_holiday( $id ) {
 		asbk_back( 'asbk-holidays', __( 'A holiday that repeats every year must be shorter than a year.', 'appsunder-bookings' ), true );
 	}
 	asbk_put( 'asbk_holidays', $id, $h );
+	try {
+		$booked = asbk_overlapping( asbk_today(), asbk_add_days( asbk_today(), 1100 ) );
+	} catch ( Asbk_Dates_Unknown $e ) {
+		asbk_back( 'asbk-holidays', __( 'Holiday saved, but bookings could not be checked. Please make sure none fall on these days.', 'appsunder-bookings' ), true );
+	}
 	$hit = array();
-	foreach ( asbk_overlapping( asbk_today(), asbk_add_days( asbk_today(), 1100 ) ) as $b ) {
+	foreach ( $booked as $b ) {
 		for ( $d = $b->start_date; $d <= $b->end_date; $d = asbk_add_days( $d, 1 ) ) {
 			if ( asbk_holiday_on( $d ) ) {
 				$hit[] = '#' . $b->id;
