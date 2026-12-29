@@ -11,6 +11,7 @@ update_option( 'asbk_courses', array( 1 => array( 'name' => 'Three day', 'people
 update_option( 'asbk_locations', array( 1 => array( 'name' => 'North', 'active' => true ), 2 => array( 'name' => 'South', 'active' => true ) ) );
 $t = asbk_today(); $D = function ( $x ) use ( $t ) { return asbk_add_days( $t, $x ); };
 $wpdb->query( 'DELETE FROM ' . asbk_table( 'bookings' ) . " WHERE email LIKE '%@example.com'" );
+$wpdb->query( "DELETE FROM $wpdb->options WHERE option_name LIKE '%asbk\\_try\\_%'" ); wp_cache_flush(); // Earlier runs count towards the limit on repeated tries.
 
 // Dates.
 $ok( 'bad date', '' === asbk_date( '2027-02-30' ) && '' === asbk_date( "2027-01-01'" ) && '2028-02-29' === asbk_date( '2028-02-29' ) );
