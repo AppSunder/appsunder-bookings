@@ -30,7 +30,7 @@ function asbk_in( $key ) {
 }
 
 function asbk_form_open( $do, $id = 0 ) {
-	// esc_url(), esc_attr() and (int) make every value safe. nosemgrep: echoed-request
+	// nosemgrep: echoed-request -- esc_url(), esc_attr() and (int) make every value safe.
 	echo '<form method="post" action="' . esc_url( admin_url( 'admin-post.php' ) ) . '"><input type="hidden" name="action" value="asbk"><input type="hidden" name="do" value="' . esc_attr( $do ) . '"><input type="hidden" name="id" value="' . (int) $id . '">';
 	wp_nonce_field( 'asbk_' . $do . '_' . $id );
 }
@@ -388,7 +388,7 @@ function asbk_page_booking( $b, $new ) {
 	asbk_field( 'last_name', __( 'Last name', 'appsunder-bookings' ), $v['last_name'] );
 	asbk_field( 'email', __( 'Email', 'appsunder-bookings' ), $v['email'], 'email', 'size="30"' );
 	asbk_field( 'phone', __( 'Phone', 'appsunder-bookings' ), $v['phone'], 'tel' );
-	// esc_textarea() and esc_html__() escape every value. nosemgrep: echoed-request
+	// nosemgrep: echoed-request -- esc_textarea() and esc_html__() escape every value.
 	echo '</div><p><label><strong>' . esc_html__( 'Private note (only you see this)', 'appsunder-bookings' ) . '</strong><textarea name="private_note" rows="3">' . esc_textarea( $v['private_note'] ) . '</textarea></label></p>';
 	foreach ( array( 'c' => asbk_courses(), 'l' => asbk_locations() ) as $list => $items ) {
 		echo '<datalist id="asbk-' . esc_attr( $list ) . '">';
