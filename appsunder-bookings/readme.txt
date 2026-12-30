@@ -5,7 +5,7 @@ Requires at least: 6.5
 Tested up to: 7.2
 Requires PHP: 7.4
 Requires Plugins: woocommerce
-Stable tag: 1.0.1
+Stable tag: 1.0.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -44,11 +44,24 @@ No. They contact you, and you change it under Bookings.
 
 No. Refund the WooCommerce order, and the refund shows on the booking.
 
+= Can it take several bookings on the same day? =
+
+No. It is made for one person or team running one booking at a time. A booking blocks its dates for every course and location.
+
+= Does it add tax? =
+
+No. The price you enter is the price the customer pays, and no tax line is added to the order. If you charge tax, enter prices with it included.
+
 = How soon do changes show in my calendar? =
 
 Your calendar app decides how often it checks the link. It can take several hours.
 
 == Changelog ==
+
+= 1.0.2 =
+* The owner's screens load their styles from a file, the way WordPress recommends.
+* The owner's screens no longer scroll sideways on a phone.
+* Clearer answers about tax and bookings on the same day.
 
 = 1.0.1 =
 * The payment page no longer asks for a billing address when paying with Square.

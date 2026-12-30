@@ -1,8 +1,9 @@
 <?php
 /**
  * Plugin Name: AppSunder Bookings
+ * Plugin URI: https://github.com/AppSunder/appsunder-bookings
  * Description: Take course and trip bookings one at a time, with holidays, locations, deposits and a calendar feed. Payment goes through WooCommerce.
- * Version: 1.0.1
+ * Version: 1.0.2
  * Requires at least: 6.5
  * Requires PHP: 7.4
  * Requires Plugins: woocommerce
@@ -15,7 +16,7 @@
 
 defined( 'ABSPATH' ) || exit;
 
-define( 'ASBK_VERSION', '1.0.1' );
+define( 'ASBK_VERSION', '1.0.2' );
 define( 'ASBK_FILE', __FILE__ );
 define( 'ASBK_CAP', 'manage_woocommerce' );
 
