@@ -14,11 +14,10 @@ add_action( 'admin_menu', function () {
 	add_submenu_page( 'asbk', __( 'Settings', 'appsunder-bookings' ), __( 'Settings', 'appsunder-bookings' ), ASBK_CAP, 'asbk-settings', 'asbk_page_settings' );
 } );
 
-add_action( 'admin_head', function () {
-	if ( false === strpos( (string) ( get_current_screen()->id ?? '' ), 'asbk' ) ) {
-		return;
+add_action( 'admin_enqueue_scripts', function () {
+	if ( false !== strpos( (string) ( get_current_screen()->id ?? '' ), 'asbk' ) ) {
+		wp_enqueue_style( 'asbk-admin', plugins_url( 'assets/admin.css', ASBK_FILE ), array(), ASBK_VERSION );
 	}
-	echo '<style>.asbk-box{background:#fff;border:1px solid #c3c4c7;padding:4px 20px 16px;max-width:900px;margin:16px 0}.asbk-row{display:flex;flex-wrap:wrap;gap:12px 20px;align-items:end}.asbk-row label{display:block;font-weight:600}.asbk-row input:not([type=radio]):not([type=checkbox]){display:block;margin-top:4px;max-width:100%}.asbk-box textarea{width:100%}.asbk-owes{color:#b32d2e;font-weight:600}@media(max-width:782px){.asbk-scroll{overflow-x:auto}}</style>';
 } );
 
 /* ---------- Small helpers ---------- */
